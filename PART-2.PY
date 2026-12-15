@@ -1,0 +1,121 @@
+from typing import Tuple
+
+from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
+
+from common import BOOTSTRAP, get_spark_session , checkpoint_root
+
+order_schema = StructType([
+    StructField("order_id", StringType(), True),
+    StructField("user_id", StringType(), True),
+    StructField("quantity", IntegerType(), True),
+    StructField("unit_price", DoubleType(), True),
+    StructField("country", StringType(), True),
+    StructField("event_time", StringType(), True),
+    StructField("_corrupt_record", StringType(), True),
+    StructField("category", StringType(), True),
+    StructField("product", StringType(), True)
+
+])
+
+def split_clean_rejected(raw):
+    parsed = raw.select(
+        F.col("value").cast("string").alias("VALUE"),
+        F.from_json(F.col("value").cast("string"), order_schema).alias("O"),
+        F.col("partition").alias("SOURCE_PARTITION"),
+        F.col("offset").alias("SOURCE_OFFSET"),
+    )
+    return parsed
+
+checked = (
+    "parsed"
+    .withColumn("order_id", F.coalesce(F.col("order_id"), F.lit("UNKNOWN")))
+    .withColumn("user_id", F.coalesce(F.col("user_id"), F.lit("UNKNOWN")))
+    .withColumn("quantity", F.coalesce(F.col("quantity"), F.lit(0)))
+    .withColumn("unit_price", F.coalesce(F.col("unit_price"), F.lit(0.0)))
+    .withColumn("category", F.coalesce(F.col("category"), F.lit("UNKNOWN")))
+    .withColumn("event_time", F.coalesce(F.col("event_time"), F.lit("UNKNOWN")))
+)
+
+#  in this function after this two data frame name df.clean and df.unclean
+
+# Clean DataFrame
+df_clean = checked.filter(
+    (F.col("order_id").isNotNull()) &(F.col("user_id").isNotNull()) &
+    (F.col("quantity") > 0) &(F.col("unit_price") > 0) & (F.col("event_time").isNotNull())
+)
+
+# Unclean DataFrame
+df_unclean = checked.filter(
+    (F.col("order_id").isNull()) |(F.col("user_id").isNull()) | (F.col("quantity").isNull()) |
+    (F.col("quantity") <= 0) |(F.col("unit_price").isNull()) |(F.col("unit_price") <= 0) |
+    (F.col("event_time").isNull())
+)
+
+
+clean_query = (
+    df_clean.writeStream
+    .format("kafka")
+    .option("kafka.bootstrap.servers", BOOTSTRAP)
+    .option("topic", "clean_orders")
+    .option("checkpointLocation", f"{CHECKPOINT_ROOT}/clean_kafka")
+    .outputMode("append")
+    .start()
+)
+
+unclean_query = (
+    df_unclean
+    .selectExpr(
+        "CAST(order_id AS STRING) AS key",
+        "to_json(struct(*)) AS value"
+    )
+    .writeStream
+    .format("kafka")
+    .option("kafka.bootstrap.servers", BOOTSTRAP)
+    .option("topic", "unclean_orders")
+    .option("checkpointLocation", f"{CHECKPOINT_ROOT}/unclean_kafka")
+    .outputMode("append")
+    .start()
+)
+
+unclean_query = (
+    df_unclean
+    .writeStream
+    .format("kafka")
+    .option("kafka.bootstrap.servers", BOOTSTRAP)
+    .option("topic", "unclean_orders")
+    .option("checkpointLocation", f"{CHECKPOINT_ROOT}/unclean_kafka")
+    .outputMode("append")
+    .start()
+)
+
+spark.streams.awaitAnyTermination()
+
+
+if __name__ == "__main__":
+    spark = get_spark_session("02-parse-clean")
+
+
+    raw = (
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", BOOTSTRAP)
+        .option("subscribe", "orders")
+        .option("startingOffsets", "earliest")
+        .option("maxOffsetsPerTrigger", 20)
+        .load()
+    )
+clean = split_clean_rejected(raw)
+
+
+q_console = (
+    clean.writeStream.format("console").queryName("clean_console").outputMode("append")
+    .option("truncate", False).option("numRows", 10)
+    .option("checkpointLocation", f"{checkpoint_root}/clean_console")
+    .trigger(processingTime="10 seconds").start()
+    
+)
+
+spark.streams.awaitAnyTermination()
+
+
