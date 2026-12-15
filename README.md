@@ -253,3 +253,65 @@ Delta Lake extensions are configured in `common.py`.
 - Delta Lake output and separate checkpoint configurations.
 
 **Next
+## Part 2: Real-Time Data Validation and Kafka Output
+
+In this stage, I implemented real-time data processing using **Apache Spark Structured Streaming** and **Apache Kafka**.
+
+### Workflow
+
+1. Read incoming order events from the Kafka `orders` topic.
+2. Parse JSON messages using a predefined PySpark schema.
+3. Validate incoming records based on required fields and data conditions.
+4. Separate records into two DataFrames:
+   - **Clean Records:** Valid order records.
+   - **Unclean Records:** Invalid, incomplete, or malformed order records.
+5. Publish the processed records into separate Kafka topics.
+
+### Kafka Topics
+
+| Topic | Description |
+|---|---|
+| `orders` | Raw incoming order events |
+| `clean_orders` | Validated order records |
+| `unclean_orders` | Rejected or invalid records |
+
+### Data Validation
+
+The pipeline checks:
+- `order_id` and `user_id` must not be null.
+- `quantity` must be greater than zero.
+- `unit_price` must be greater than zero.
+- `event_time` must not be null.
+- Malformed JSON records are routed to the unclean topic.
+
+### Running Kafka Consumers
+
+To view clean records:
+
+```bash
+docker exec -it kafka1 /opt/kafka/bin/kafka-console-consumer.sh \
+--bootstrap-server kafka1:19092 \
+--topic clean_orders \
+--from-beginning
+```
+
+To view rejected records:
+
+```bash
+docker exec -it kafka1 /opt/kafka/bin/kafka-console-consumer.sh \
+--bootstrap-server kafka1:19092 \
+--topic unclean_orders \
+--from-beginning
+```
+
+### Technologies Used
+
+- Apache Kafka – Real-time message streaming
+- PySpark Structured Streaming – Real-time data processing
+- Python – Data parsing and validation
+- Docker – Containerized environment
+
+### Result
+
+Successfully implemented a real-time validation pipeline that consumes raw e-commerce order events, separates valid and invalid records, and publishes them to dedicated Kafka topics for downstream processing.
+
