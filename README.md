@@ -315,3 +315,107 @@ docker exec -it kafka1 /opt/kafka/bin/kafka-console-consumer.sh \
 
 Successfully implemented a real-time validation pipeline that consumes raw e-commerce order events, separates valid and invalid records, and publishes them to dedicated Kafka topics for downstream processing.
 
+## PART 3 & 4: Real-Time Analytics Using Spark Structured Streaming
+
+### PART 3 – Window-Based Order Aggregation
+
+In this stage, we consume validated records from the Kafka `clean_orders` topic and perform real-time aggregation using Spark Structured Streaming.
+
+**Implementation:**
+- Read clean order data from Kafka.
+- Parse JSON messages into a structured DataFrame.
+- Convert `event_time` into a timestamp.
+- Apply a **1-minute tumbling window**.
+- Apply a **2-minute watermark** to handle late-arriving events.
+- Group records by `category` and time window.
+- Calculate:
+  - `total_orders`: Count of orders per category.
+  - `total_revenue`: Sum of order amounts.
+- Display updated aggregation results in the console every 15 seconds.
+
+**Output columns:**
+- `window_start`
+- `window_end`
+- `category`
+- `total_orders`
+- `total_revenue`
+
+**Configuration:**
+- Window duration: 1 minute
+- Watermark: 2 minutes
+- Output mode: Update
+- Trigger interval: 15 seconds
+- Checkpoint: `/opt/jobs/checkpoints/03_window_aggregation`
+
+### PART 4 – Rejected Order Analysis
+
+In this stage, we consume rejected records from the Kafka `unclean_orders` topic and analyze data-quality issues using Spark Structured Streaming.
+
+**Implementation:**
+- Read rejected order messages from Kafka.
+- Parse JSON records using a predefined schema.
+- Use Kafka's message timestamp because rejected records may contain invalid event timestamps.
+- Apply a **1-minute tumbling window**.
+- Apply a **1-minute watermark**.
+- Group rejected records by `reject_reason` and time window.
+- Calculate the total number of rejected records for each reason.
+- Display updated results in the console every 15 seconds.
+
+**Rejection reasons include:**
+- `malformed_json`
+- `missing_user_id`
+- `invalid_quantity`
+- `invalid_unit_price`
+- `invalid_event_time`
+
+**Output columns:**
+- `win_start`
+- `win_end`
+- `reject_reason`
+- `rejected`
+
+**Configuration:**
+- Window duration: 1 minute
+- Watermark: 1 minute
+- Output mode: Update
+- Trigger interval: 15 seconds
+- Checkpoint: `/opt/jobs/checkpoints/04_rejects`
+
+### Overall Streaming Architecture
+
+```text
+             Producer.py
+                  |
+                  v
+            Kafka: orders
+                  |
+                  v
+              PART-2.py
+          Data Parsing & Validation
+                  |
+          +-------+--------+
+          |                |
+          v                v
+     clean_orders     unclean_orders
+          |                |
+          v                v
+       PART-3.py         PART-4.py
+          |                |
+          v                v
+    Window-Based       Rejected Order
+    Aggregation          Analysis
+          |                |
+          v                v
+   Orders & Revenue    Rejection Counts
+      by Category       by Reason
+```
+
+### Key Concepts Implemented
+
+- Kafka integration with Spark Structured Streaming
+- JSON parsing and data validation
+- Real-time data quality monitoring
+- Event-time window aggregation
+- Tumbling windows and watermarks
+- Checkpointing for fault tolerance
+- Update output mode and processing-time triggers
