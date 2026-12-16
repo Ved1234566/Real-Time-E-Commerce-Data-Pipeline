@@ -5,11 +5,11 @@ from pyspark.sql.types import (
     IntegerType
 )
 
-from common import BOOTSTRAP, get_spark_session, checkpoint_root
+from common import BOOTSTRAP, get_spark_session, CHECKPOINT_ROOT
 
 spark = get_spark_session()
 
-# 1. Schema for rejected records
+# 1. rejected record schema
 reject_schema = StructType([
     StructField("reject_reason", StringType(), True),
     StructField("raw_value", StringType(), True),
@@ -17,7 +17,6 @@ reject_schema = StructType([
     StructField("source_offset", IntegerType(), True)
 ])
 
-# 2. Read rejected orders from Kafka
 raw = (
     spark.readStream
     .format("kafka")
@@ -29,36 +28,28 @@ raw = (
 
 # 3. Parse JSON
 rejects = raw.select(
-    F.from_json(
-        F.col("value").cast("string"),
-        reject_schema
-    ).alias("data"),
+    F.from_json(F.col("value").cast("string"),reject_schema).alias("data"),
     F.col("timestamp").alias("ts")
 ).select("data.*","ts")
 
 # 4. Watermark and 1-minute window
-agg = (rejects.withWatermark("ts", "1 minute")
-    .groupBy(
-        F.window("ts", "1 minute"),F.col("reject_reason")
-    )
+reason = (rejects.withWatermark("ts", "1 minute")
+    .groupBy(F.window("ts", "1 minute"),F.col("reject_reason"))
     .agg(F.count("*").alias("rejected"))
 )
 
-# 5. Prepare console columns
-output = agg.select(
+output = reason.select(
     F.col("window.start").alias("win_start"),
     F.col("window.end").alias("win_end"),
-    "reject_reason",
-    "rejected"
+    "reject_reason","rejected"
 )
 
-# 6. Console output
 query = (
     output.writeStream
     .format("console")
     .outputMode("update")
     .option("truncate", False)
-    .option("checkpointLocation", "/tmp/checkpoints/03_window_update")
+    .option("checkpointLocation", "/tmp/checkpoints/window_update")
     .trigger(processingTime="15 seconds")
     .start()
 )
