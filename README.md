@@ -1,63 +1,61 @@
 # Real-Time E-Commerce Data Pipeline
 
-A real-time data engineering project built using **Apache Kafka, PySpark Structured Streaming, Delta Lake, and Docker**. The pipeline generates simulated e-commerce order events, streams them through Kafka, processes them using Spark, separates valid and corrupt records, and stores the output in Delta Lake format.
+An end-to-end real-time data engineering project built with **Python, Apache Kafka, PySpark Structured Streaming, Delta Lake, and Docker**. The project generates simulated e-commerce order events, streams them through Kafka, validates and separates records, performs window-based analytics, and analyzes rejected orders.
 
 ## Project Overview
 
-This project demonstrates a real-time streaming ETL pipeline for processing e-commerce order data.
+The pipeline demonstrates real-time data ingestion, stream processing, data validation, and analytics:
 
-The pipeline performs the following operations:
-
-1. Generates simulated e-commerce order events using Python.
-2. Publishes order events to an Apache Kafka topic.
-3. Reads streaming data from Kafka using PySpark Structured Streaming.
-4. Parses incoming JSON messages using a defined schema.
-5. Separates valid and corrupt records.
-6. Stores valid and corrupt records separately in Delta Lake.
-7. Uses checkpointing to maintain streaming progress.
+1. `source.py` generates simulated e-commerce order events.
+2. Apache Kafka receives the raw events in the `orders` topic.
+3. `PART-1.py` reads the raw Kafka stream and performs the initial Spark processing / Delta Lake output described in this project.
+4. `PART-2.py` parses and validates incoming JSON records, then publishes valid and rejected records to separate Kafka topics.
+5. `PART-3.py` reads valid records and calculates order counts and revenue by category using event-time windows.
+6. `PART-4.py` reads rejected records and counts them by rejection reason using Kafka message timestamps.
+7. Spark checkpoints maintain streaming progress and support recovery.
 
 ## Architecture
 
 ```text
-Python Data Producer
-        |
-        v
-   Apache Kafka
-   Topic: orders
-        |
-        v
-PySpark Structured Streaming
-        |
-        v
-    JSON Parsing
-        |
-        v
- Data Validation
-        |
-        +-------------------+
-        |                   |
-        v                   v
-   Valid Records       Corrupt Records
-        |                   |
-        v                   v
-    Delta Lake           Delta Lake
-   /output/valid       /output/corrupt
-        |                   |
-        v                   v
-  Checkpointing        Checkpointing
+                  source.py
+                      |
+                      v
+                Kafka: orders
+                      |
+             +--------+--------+
+             |                 |
+             v                 v
+          PART-1.py         PART-2.py
+       Initial Spark      JSON Parsing &
+        Processing         Validation
+                               |
+                       +-------+--------+
+                       |                |
+                       v                v
+                 clean_orders     unclean_orders
+                       |                |
+                       v                v
+                   PART-3.py         PART-4.py
+                Window-Based       Rejected Order
+                 Aggregation         Analysis
+                       |                |
+                       v                v
+               Orders & Revenue    Rejection Counts
+                by Category          by Reason
 ```
 
 ## Technologies Used
 
 | Technology | Purpose |
 |---|---|
-| Python | Generate simulated order data |
-| Apache Kafka | Real-time event streaming |
-| PySpark | Stream processing and transformation |
-| Spark Structured Streaming | Process continuous data streams |
-| Delta Lake | Store processed data in Delta format |
-| Docker | Containerized development environment |
-| PowerShell | Execute Docker commands |
+| Python | Generate simulated order events |
+| Apache Kafka | Real-time event streaming and messaging |
+| PySpark | Data parsing, validation, and transformation |
+| Spark Structured Streaming | Continuous stream processing and window aggregations |
+| Delta Lake | Storage of processed data in Delta format where configured |
+| Docker / Docker Compose | Run the Kafka and Spark environment in containers |
+| PowerShell | Run Docker commands on Windows |
+| Git / GitHub | Version control and project hosting |
 
 ## Project Structure
 
@@ -65,357 +63,261 @@ PySpark Structured Streaming
 real-time-ecommerce-data-pipeline/
 │
 ├── input/
-│   ├── ORDERS/
-│   └── S3/
-│
 ├── output/
-│   ├── valid/
-│   └── corrupt/
-│
 ├── checkpoints/
-│   ├── valid/
-│   └── corrupt/
-│
 ├── source.py
 ├── common.py
 ├── submit.sh
 ├── PART-1.py
-│
+├── PART-2.py
+├── PART-3.py
+├── PART-4.py
+├── docker-compose.yml
 └── README.md
 ```
 
-## Data Source
+*The folders and any additional configuration files may vary with your local project setup.*
 
-The project uses a Python producer (`source.py`) to generate simulated e-commerce order events.
+## Kafka Topics
 
-Example JSON event:
+| Topic | Purpose |
+|---|---|
+| `orders` | Raw incoming e-commerce order events |
+| `clean_orders` | Validated order records produced by `PART-2.py` |
+| `unclean_orders` | Rejected or invalid records produced by `PART-2.py` |
 
-```json
-{
-  "order_id": "ORD101",
-  "user_id": "U101",
-  "category": "Electronics",
-  "product": "Laptop",
-  "quantity": 1,
-  "unit_price": 50000,
-  "country": "India",
-  "event_time": "2026-12-14T10:30:00"
-}
-```
-
-The producer sends these events to the Kafka topic:
-
-```text
-orders
-```
-
-The producer supports configurable event generation rates and can generate invalid JSON and other test records.
-
-## Kafka Configuration
-
-Kafka is configured with three brokers:
+Kafka is configured with three brokers. The internal bootstrap address used by Spark jobs is:
 
 ```python
 BOOTSTRAP = "kafka1:19092,kafka2:19092,kafka3:19092"
 ```
 
-The Kafka topic is:
+## Processing Details
 
-```text
-orders
+### PART-1 – Initial Kafka-to-Spark Processing
+
+`PART-1.py` reads the raw `orders` Kafka topic using Spark Structured Streaming and applies the initial parsing and processing logic. The Delta Lake output locations and checkpoint settings are defined in the project code/configuration.
+
+### PART-2 – Real-Time Data Validation and Kafka Output
+
+`PART-2.py` reads raw order events from `orders`, parses JSON using a predefined schema, and validates the records.
+
+Validation checks include:
+
+- `order_id` and `user_id` must not be null.
+- `quantity` must be greater than zero.
+- `unit_price` must be greater than zero.
+- `event_time` must be valid.
+- Malformed JSON records are rejected.
+
+Valid records are published to `clean_orders`; rejected records are published to `unclean_orders` with a rejection reason and source information.
+
+### PART-3 – Window-Based Order Aggregation
+
+`PART-3.py` reads validated records from `clean_orders` and performs real-time aggregation:
+
+- Parses the JSON messages and converts `event_time` to a timestamp.
+- Uses a **1-minute tumbling window** and a **2-minute watermark**.
+- Groups records by category and time window.
+- Calculates total order count and total revenue (`quantity * unit_price`).
+- Displays updates in the console every 15 seconds.
+
+Output columns: `window_start`, `window_end`, `category`, `total_orders`, `total_revenue`.
+
+Checkpoint: `/opt/jobs/checkpoints/03_window_aggregation`.
+
+### PART-4 – Rejected Order Analysis
+
+`PART-4.py` reads rejected records from `unclean_orders` and monitors data quality:
+
+- Parses the rejected-record JSON.
+- Uses the Kafka message timestamp because the original `event_time` may be invalid.
+- Uses a **1-minute tumbling window** and a **1-minute watermark**.
+- Groups records by rejection reason and counts rejected records.
+- Displays updates in the console every 15 seconds.
+
+Rejection reasons include `malformed_json`, `missing_order_id`, `missing_user_id`, `invalid_quantity`, `invalid_unit_price`, and `invalid_event_time`.
+
+Output columns: `win_start`, `win_end`, `reject_reason`, `rejected`.
+
+Checkpoint: `/opt/jobs/checkpoints/04_rejects`.
+
+## How to Run the Project from GitHub (Windows / PowerShell)
+
+Follow these steps in order. Run the commands from the project root directory, where `docker-compose.yml` is located.
+
+### 1. Prerequisites
+
+Install and start:
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+- [Git](https://git-scm.com/downloads)
+- Windows PowerShell
+
+Make sure Docker Desktop is running before executing Docker commands.
+
+### 2. Clone the GitHub Repository
+
+Open PowerShell and run:
+
+```powershell
+git clone <YOUR-GITHUB-REPOSITORY-URL>
+cd <YOUR-REPOSITORY-FOLDER>
 ```
 
-Topic configuration:
+Replace the placeholders with your actual GitHub repository URL and folder name.
 
-- Partitions: 3
-- Replication Factor: 3
+### 3. Start Kafka and Spark Containers
 
-## Spark Streaming Processing
+From the project root, run:
 
-The Spark application (`PART-1.py`) reads data from Kafka using:
-
-```python
-spark.readStream \
-    .format("kafka") \
-    .option("kafka.bootstrap.servers", BOOTSTRAP) \
-    .option("subscribe", "orders") \
-    .option("maxOffsetsPerTrigger", 20) \
-    .option("startingOffsets", "earliest") \
-    .load()
+```powershell
+docker compose up -d
 ```
 
-Incoming Kafka messages are converted from JSON strings into structured Spark columns using `from_json()`.
+Check that the containers are running:
 
-### Data Validation
-
-The pipeline currently separates records into two streams:
-
-**Valid Records**
-- Records with a non-null `user_id`.
-- Records without a detected JSON parsing error.
-
-**Corrupt Records**
-- Records with a null `user_id`.
-- Records containing invalid JSON detected by the parsing logic.
-
-Negative `unit_price` values are not automatically treated as corrupt records.
-
-## Delta Lake Storage
-
-The processed data is stored in separate Delta Lake destinations.
-
-| Dataset | Storage Location |
-|---|---|
-| Valid records | `/opt/jobs/output/valid` |
-| Corrupt records | `/opt/jobs/output/corrupt` |
-
-Each streaming query has its own checkpoint location.
-
-```text
-/opt/jobs/checkpoints/valid
-/opt/jobs/checkpoints/corrupt
+```powershell
+docker ps
 ```
 
-Delta Lake maintains transaction logs in `_delta_log` and stores data files in Parquet format.
+Wait until the Kafka brokers and Spark services are ready before starting the jobs.
 
-## Running the Project
+Create the Kafka topics (first run only):
 
-### 1. Start the Spark Streaming Application
+```powershell
+foreach ($topic in "orders", "clean_orders", "unclean_orders") {
+  docker exec kafka1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka1:19092 --create --if-not-exists --topic $topic --partitions 3 --replication-factor 3
+}
+```
 
-Open the first PowerShell terminal:
+Install the Python Kafka client used by the producer:
+
+```powershell
+docker exec spark-master python3 -m pip install kafka-python
+```
+
+### 4. Run PART-1.py
+
+Open **PowerShell Terminal 1** and run:
 
 ```powershell
 docker exec -it spark-master bash /opt/jobs/submit.sh PART-1.py
 ```
 
-### 2. Start the Kafka Producer
+Keep this terminal open while the streaming application runs.
 
-Open a second PowerShell terminal:
+### 5. Run PART-2.py
+
+Open **PowerShell Terminal 2** and run:
+
+```powershell
+docker exec -it spark-master bash /opt/jobs/submit.sh PART-2.py
+```
+
+This job reads from `orders` and publishes validated records to `clean_orders` and rejected records to `unclean_orders`. Keep this terminal open.
+
+### 6. Run PART-3.py
+
+Open **PowerShell Terminal 3** and run:
+
+```powershell
+docker exec -it spark-master bash /opt/jobs/submit.sh PART-3.py
+```
+
+This job reads `clean_orders` and prints the category-wise window aggregation. Keep this terminal open.
+
+### 7. Run PART-4.py
+
+Open **PowerShell Terminal 4** and run:
+
+```powershell
+docker exec -it spark-master bash /opt/jobs/submit.sh PART-4.py
+```
+
+This job reads `unclean_orders` and prints rejected-order counts by rejection reason. Keep this terminal open.
+
+### 8. Start the Kafka Consumer (Optional – View Raw Orders)
+
+Open **PowerShell Terminal 5** and run:
+
+```powershell
+docker exec -it kafka1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka1:19092 --topic orders --from-beginning
+```
+
+This displays messages from the raw `orders` topic. Press `Ctrl+C` to stop the consumer. You can also inspect `clean_orders` or `unclean_orders` by changing the topic name in the command.
+
+### 9. Start the Python Data Producer
+
+After the streaming jobs are running, open **PowerShell Terminal 6** and run:
 
 ```powershell
 docker exec -it spark-master python3 /opt/jobs/source.py --rate 2
 ```
 
-This generates approximately two order events per second.
+This generates approximately two order events per second and publishes them to Kafka. The Spark streaming jobs should now begin processing the incoming events. Keep the producer running; press `Ctrl+C` when you want to stop generating events.
 
-### 3. Check the Output Files
+## Execution Order – Quick Reference
 
-To see generated Parquet files:
+Start the services first, then run each streaming job in its own terminal, and start the producer last:
+
+| Order | PowerShell terminal | Command / action |
+|---:|---|---|
+| 1 | Any | `docker compose up -d` |
+| 2 | Terminal 1 | `docker exec -it spark-master bash /opt/jobs/submit.sh PART-1.py` |
+| 3 | Terminal 2 | `docker exec -it spark-master bash /opt/jobs/submit.sh PART-2.py` |
+| 4 | Terminal 3 | `docker exec -it spark-master bash /opt/jobs/submit.sh PART-3.py` |
+| 5 | Terminal 4 | `docker exec -it spark-master bash /opt/jobs/submit.sh PART-4.py` |
+| 6 | Terminal 5 (optional) | Kafka console consumer command shown above |
+| 7 | Terminal 6 | `docker exec -it spark-master python3 /opt/jobs/source.py --rate 2` |
+
+**Important:** Each Spark streaming job runs continuously in the foreground, so do not run all jobs one after another in the same terminal. Open a separate PowerShell terminal for each job and leave it running. Start the producer after the consumers/streaming jobs so they are ready to receive new events.
+
+## Viewing Results and Monitoring
+
+- **Kafka consumer:** Use the console-consumer command above to inspect raw messages in `orders`.
+- **Kafka UI:** Open `http://localhost:8080` if Kafka UI is enabled in your Docker Compose configuration.
+- **Spark Master UI:** Open `http://localhost:8081` if the Spark master UI is mapped to this port.
+- **Spark application UI:** Check the application URL printed in the Spark logs; the port may change if the default port is already in use.
+
+To stop an individual job, press `Ctrl+C` in that job's terminal. To stop the Docker environment, run from the project root:
 
 ```powershell
-docker exec spark-master find /opt/jobs/output -name "*.parquet"
-```
-
-To inspect the output directory:
-
-```powershell
-docker exec spark-master ls -R /opt/jobs/output
+docker compose down
 ```
 
 ## Spark and Delta Dependencies
 
-The project uses:
+The project setup uses:
 
 - Apache Spark 3.5.1
 - Scala 2.12
 - Delta Lake 3.2.0
 - Spark Kafka Connector 3.5.1
 
-Dependencies are configured through `submit.sh`:
+The dependencies are configured in `submit.sh`:
 
 ```bash
 --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,io.delta:delta-spark_2.12:3.2.0
 ```
 
-Delta Lake extensions are configured in `common.py`.
+Delta Lake extensions and the Spark session configuration are defined in `common.py`.
 
 ## Key Concepts Demonstrated
 
-- Real-time data ingestion
-- Kafka producers and topics
-- Kafka partitions and replication
+- Real-time data ingestion with Kafka producers and topics
+- Kafka brokers, partitions, and replication
 - Spark Structured Streaming
-- JSON parsing and schema definition
-- Data validation and corrupt record handling
-- Delta Lake storage
-- Parquet files
-- Streaming checkpoints
+- JSON parsing and schema validation
+- Valid and rejected record routing
+- Event-time window aggregation
+- Tumbling windows and watermarks
+- Real-time revenue and order-count analytics
+- Data quality monitoring
+- Delta Lake and Parquet storage where configured
+- Streaming checkpoints and fault tolerance
 - Docker-based distributed processing
 
 ## Project Status
 
-**Implemented so far:**
-- Docker-based Kafka and Spark environment.
-- Three Kafka brokers and the `orders` topic.
-- Python-based e-commerce data producer.
-- Kafka-to-Spark Structured Streaming integration.
-- JSON parsing and valid/corrupt record separation.
-- Delta Lake output and separate checkpoint configurations.
-
-**Next
-## Part 2: Real-Time Data Validation and Kafka Output
-
-In this stage, I implemented real-time data processing using **Apache Spark Structured Streaming** and **Apache Kafka**.
-
-### Workflow
-
-1. Read incoming order events from the Kafka `orders` topic.
-2. Parse JSON messages using a predefined PySpark schema.
-3. Validate incoming records based on required fields and data conditions.
-4. Separate records into two DataFrames:
-   - **Clean Records:** Valid order records.
-   - **Unclean Records:** Invalid, incomplete, or malformed order records.
-5. Publish the processed records into separate Kafka topics.
-
-### Kafka Topics
-
-| Topic | Description |
-|---|---|
-| `orders` | Raw incoming order events |
-| `clean_orders` | Validated order records |
-| `unclean_orders` | Rejected or invalid records |
-
-### Data Validation
-
-The pipeline checks:
-- `order_id` and `user_id` must not be null.
-- `quantity` must be greater than zero.
-- `unit_price` must be greater than zero.
-- `event_time` must not be null.
-- Malformed JSON records are routed to the unclean topic.
-
-### Running Kafka Consumers
-
-To view clean records:
-
-```bash
-docker exec -it kafka1 /opt/kafka/bin/kafka-console-consumer.sh \
---bootstrap-server kafka1:19092 \
---topic clean_orders \
---from-beginning
-```
-
-To view rejected records:
-
-```bash
-docker exec -it kafka1 /opt/kafka/bin/kafka-console-consumer.sh \
---bootstrap-server kafka1:19092 \
---topic unclean_orders \
---from-beginning
-```
-
-### Technologies Used
-
-- Apache Kafka – Real-time message streaming
-- PySpark Structured Streaming – Real-time data processing
-- Python – Data parsing and validation
-- Docker – Containerized environment
-
-### Result
-
-Successfully implemented a real-time validation pipeline that consumes raw e-commerce order events, separates valid and invalid records, and publishes them to dedicated Kafka topics for downstream processing.
-
-## PART 3 & 4: Real-Time Analytics Using Spark Structured Streaming
-
-### PART 3 – Window-Based Order Aggregation
-
-In this stage, we consume validated records from the Kafka `clean_orders` topic and perform real-time aggregation using Spark Structured Streaming.
-
-**Implementation:**
-- Read clean order data from Kafka.
-- Parse JSON messages into a structured DataFrame.
-- Convert `event_time` into a timestamp.
-- Apply a **1-minute tumbling window**.
-- Apply a **2-minute watermark** to handle late-arriving events.
-- Group records by `category` and time window.
-- Calculate:
-  - `total_orders`: Count of orders per category.
-  - `total_revenue`: Sum of order amounts.
-- Display updated aggregation results in the console every 15 seconds.
-
-**Output columns:**
-- `window_start`
-- `window_end`
-- `category`
-- `total_orders`
-- `total_revenue`
-
-**Configuration:**
-- Window duration: 1 minute
-- Watermark: 2 minutes
-- Output mode: Update
-- Trigger interval: 15 seconds
-- Checkpoint: `/opt/jobs/checkpoints/03_window_aggregation`
-
-### PART 4 – Rejected Order Analysis
-
-In this stage, we consume rejected records from the Kafka `unclean_orders` topic and analyze data-quality issues using Spark Structured Streaming.
-
-**Implementation:**
-- Read rejected order messages from Kafka.
-- Parse JSON records using a predefined schema.
-- Use Kafka's message timestamp because rejected records may contain invalid event timestamps.
-- Apply a **1-minute tumbling window**.
-- Apply a **1-minute watermark**.
-- Group rejected records by `reject_reason` and time window.
-- Calculate the total number of rejected records for each reason.
-- Display updated results in the console every 15 seconds.
-
-**Rejection reasons include:**
-- `malformed_json`
-- `missing_user_id`
-- `invalid_quantity`
-- `invalid_unit_price`
-- `invalid_event_time`
-
-**Output columns:**
-- `win_start`
-- `win_end`
-- `reject_reason`
-- `rejected`
-
-**Configuration:**
-- Window duration: 1 minute
-- Watermark: 1 minute
-- Output mode: Update
-- Trigger interval: 15 seconds
-- Checkpoint: `/opt/jobs/checkpoints/04_rejects`
-
-### Overall Streaming Architecture
-
-```text
-             Producer.py
-                  |
-                  v
-            Kafka: orders
-                  |
-                  v
-              PART-2.py
-          Data Parsing & Validation
-                  |
-          +-------+--------+
-          |                |
-          v                v
-     clean_orders     unclean_orders
-          |                |
-          v                v
-       PART-3.py         PART-4.py
-          |                |
-          v                v
-    Window-Based       Rejected Order
-    Aggregation          Analysis
-          |                |
-          v                v
-   Orders & Revenue    Rejection Counts
-      by Category       by Reason
-```
-
-### Key Concepts Implemented
-
-- Kafka integration with Spark Structured Streaming
-- JSON parsing and data validation
-- Real-time data quality monitoring
-- Event-time window aggregation
-- Tumbling windows and watermarks
-- Checkpointing for fault tolerance
-- Update output mode and processing-time triggers
+Implemented components include the Docker-based Kafka and Spark environment, Python order-event producer, Kafka-to-Spark integration, JSON parsing and validation, clean/unclean Kafka topics, window-based revenue aggregation, rejected-order analysis, and streaming checkpoint configurations.
